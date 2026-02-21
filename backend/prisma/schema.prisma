@@ -1,0 +1,261 @@
+// ============================================
+// FACTCHECK.COM — Database Schema
+// PostgreSQL via Prisma ORM
+// ============================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// --- ENUMS ---
+
+enum Verdict {
+  TRUE
+  FALSE
+  MISLEADING
+  UNVERIFIED
+  SATIRE
+}
+
+enum InputType {
+  HEADLINE
+  CLAIM
+  URL
+}
+
+enum SubmissionStatus {
+  PENDING
+  REVIEWING
+  APPROVED
+  REJECTED
+  PUBLISHED
+}
+
+enum FlagType {
+  CLICKBAIT
+  IMPERSONATION
+  OUTDATED_CONTEXT
+  NO_CORROBORATION
+  CONSPIRACY
+  HEALTH_MISINFO
+  URGENCY_MANIPULATION
+  CAPS_ABUSE
+  SUSPICIOUS_DOMAIN
+  RECYCLED_CONTENT
+}
+
+enum AdminRole {
+  REVIEWER
+  EDITOR
+  SUPER_ADMIN
+}
+
+// --- CORE TABLES ---
+
+model FactCheck {
+  id              String      @id @default(cuid())
+  input           String      @db.Text
+  inputType       InputType
+  verdict         Verdict
+  confidence      Int         @db.SmallInt // 0-100
+  explanation     String[]    // Array of explanation bullets
+  riskScore       Int         @db.SmallInt // 0-100 overall risk
+  clickbaitScore  Int         @db.SmallInt @default(0)
+  domainTrustScore Int        @db.SmallInt @default(50)
+  contextRiskScore Int        @db.SmallInt @default(0)
+  aiConfidence    Int?        @db.SmallInt
+  aiSummary       String?     @db.Text
+  isFeatured      Boolean     @default(false)
+  category        String?
+  viewCount       Int         @default(0)
+  shareCount      Int         @default(0)
+
+  // Relations
+  flags           Flag[]
+  sources         Source[]
+  domainProfile   DomainProfile? @relation(fields: [domainProfileId], references: [id])
+  domainProfileId String?
+  submission      Submission?    @relation(fields: [submissionId], references: [id])
+  submissionId    String?        @unique
+  reviewedBy      AdminUser?     @relation(fields: [reviewedById], references: [id])
+  reviewedById    String?
+
+  // SEO & Schema.org
+  slug            String?     @unique
+  metaTitle       String?
+  metaDescription String?     @db.Text
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([verdict])
+  @@index([createdAt])
+  @@index([isFeatured])
+  @@index([category])
+  @@index([slug])
+  @@map("fact_checks")
+}
+
+model DomainProfile {
+  id              String      @id @default(cuid())
+  hostname        String      @unique
+  trustScore      Int         @db.SmallInt // 0-100
+  isHttps         Boolean     @default(false)
+  domainAge       DateTime?
+  registrar       String?
+  hasContactPage  Boolean?
+  hasAboutPage    Boolean?
+  isKnownTrusted  Boolean     @default(false)
+  isKnownFake     Boolean     @default(false)
+  isSuspiciousTld Boolean     @default(false)
+  impersonates    String?     // Domain it may impersonate
+  notes           String?     @db.Text
+
+  // Relations
+  factChecks      FactCheck[]
+  flags           DomainFlag[]
+
+  lastCheckedAt   DateTime    @default(now())
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([hostname])
+  @@index([trustScore])
+  @@index([isKnownFake])
+  @@map("domain_profiles")
+}
+
+model DomainFlag {
+  id              String        @id @default(cuid())
+  type            FlagType
+  description     String
+  severity        Int           @db.SmallInt // 1-10
+
+  domainProfile   DomainProfile @relation(fields: [domainProfileId], references: [id], onDelete: Cascade)
+  domainProfileId String
+
+  createdAt       DateTime      @default(now())
+
+  @@map("domain_flags")
+}
+
+model Flag {
+  id              String      @id @default(cuid())
+  type            FlagType
+  description     String
+  severity        Int         @db.SmallInt // 1-10
+
+  factCheck       FactCheck   @relation(fields: [factCheckId], references: [id], onDelete: Cascade)
+  factCheckId     String
+
+  createdAt       DateTime    @default(now())
+
+  @@index([type])
+  @@index([factCheckId])
+  @@map("flags")
+}
+
+model Source {
+  id              String      @id @default(cuid())
+  url             String?
+  name            String
+  credibilityScore Int?       @db.SmallInt
+  description     String?
+  isCorroborating Boolean     @default(true)
+
+  factCheck       FactCheck   @relation(fields: [factCheckId], references: [id], onDelete: Cascade)
+  factCheckId     String
+
+  createdAt       DateTime    @default(now())
+
+  @@index([factCheckId])
+  @@map("sources")
+}
+
+model Submission {
+  id              String           @id @default(cuid())
+  claim           String           @db.Text
+  sourceUrl       String?
+  category        String?
+  submitterEmail  String?
+  submitterName   String?          @default("anonymous")
+  status          SubmissionStatus @default(PENDING)
+  reviewNotes     String?          @db.Text
+  priority        Int              @db.SmallInt @default(0) // 0=normal, 1=high, 2=urgent
+
+  // Relations
+  factCheck       FactCheck?
+  assignedTo      AdminUser?       @relation(fields: [assignedToId], references: [id])
+  assignedToId    String?
+
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([priority])
+  @@map("submissions")
+}
+
+model AdminUser {
+  id              String      @id @default(cuid())
+  email           String      @unique
+  passwordHash    String
+  name            String
+  role            AdminRole   @default(REVIEWER)
+  isActive        Boolean     @default(true)
+
+  // Relations
+  factChecks      FactCheck[]
+  submissions     Submission[]
+  auditLogs       AuditLog[]
+
+  lastLoginAt     DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([email])
+  @@map("admin_users")
+}
+
+model AuditLog {
+  id              String      @id @default(cuid())
+  action          String      // e.g. "verdict.override", "submission.approve"
+  entityType      String      // e.g. "FactCheck", "Submission"
+  entityId        String
+  oldValue        Json?
+  newValue        Json?
+  ipAddress       String?
+  userAgent       String?
+
+  admin           AdminUser   @relation(fields: [adminId], references: [id])
+  adminId         String
+
+  createdAt       DateTime    @default(now())
+
+  @@index([action])
+  @@index([entityType, entityId])
+  @@index([adminId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model AnalyticsEvent {
+  id              String      @id @default(cuid())
+  event           String      // "check.performed", "result.viewed", "result.shared"
+  factCheckId     String?
+  metadata        Json?
+  ipHash          String?     // Hashed for privacy
+  userAgent       String?
+
+  createdAt       DateTime    @default(now())
+
+  @@index([event])
+  @@index([createdAt])
+  @@map("analytics_events")
+}
